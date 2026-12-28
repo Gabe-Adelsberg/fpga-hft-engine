@@ -92,21 +92,50 @@ always_ff @(posedge clk or negedge rst_n)begin
     end
 end
 
-//state control path
+// State control path
 always_comb begin
-    if(data_valid) begin
-    case(curr_state)
-    IDLE: next_state = start_of_frame ? DST : curr_state;
-    DST: next_state = end_of_frame ? IDLE : ((byte_counter == 4'd5) ? SRC : curr_state);
-    SRC: next_state = end_of_frame ? IDLE : ((byte_counter == 4'd11) ? TYPE : curr_state);
-    TYPE: next_state = end_of_frame ? IDLE : ((byte_counter == 4'd13) ? PAYLOAD : curr_state);
-    PAYLOAD: next_state = end_of_frame ? IDLE : curr_state;
-    default: next_state = IDLE;
-    endcase
-    end
-    else begin
-        next_state = curr_state;
+    next_state = curr_state;
+
+    if (data_valid) begin
+        case (curr_state)
+
+            IDLE: begin
+                if (start_of_frame)
+                    next_state = DST;
+            end
+
+            DST: begin
+                if (end_of_frame)
+                    next_state = IDLE;
+                else if (byte_counter == 4'd5)
+                    next_state = SRC;
+            end
+
+            SRC: begin
+                if (end_of_frame)
+                    next_state = IDLE;
+                else if (byte_counter == 4'd11)
+                    next_state = TYPE;
+            end
+
+            TYPE: begin
+                if (end_of_frame)
+                    next_state = IDLE;
+                else if (byte_counter == 4'd13)
+                    next_state = PAYLOAD;
+            end
+
+            PAYLOAD: begin
+                if (end_of_frame)
+                    next_state = IDLE;
+            end
+
+            default: next_state = IDLE;
+
+        endcase
     end
 end
 
 endmodule
+
+
