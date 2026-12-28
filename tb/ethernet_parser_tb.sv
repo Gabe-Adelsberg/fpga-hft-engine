@@ -77,4 +77,9 @@ task automatic send_byte(
     end_of_frame = eof;
 endtask
 
+
+initial begin
+    $dumpfile("sim/ethernet_parser.vcd");
+    $dumpvars(0, ethernet_parser_tb);
+end
 endmodule
