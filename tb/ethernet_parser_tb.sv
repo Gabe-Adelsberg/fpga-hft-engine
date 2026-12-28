@@ -12,6 +12,14 @@ module ethernet_parser_tb ();
     logic header_valid;
     integer header_valid_count;
 
+    // Payload streaming interface
+    logic [7:0] payload_data;
+    logic payload_valid, payload_sof, payload_eof;
+    integer input_byte_count;
+    logic in_frame;
+    logic expected_valid, expected_sof, expected_eof;
+    logic [7:0] expected_data;
+
     ethernet_parser test(
         .clk(clk),
         .rst_n(rst_n),
@@ -22,7 +30,11 @@ module ethernet_parser_tb ();
         .dst_mac(dst_mac),
         .src_mac(src_mac),
         .ether_type(ether_type),
-        .header_valid(header_valid)
+        .header_valid(header_valid),
+        .payload_data(payload_data),
+        .payload_valid(payload_valid),
+        .payload_sof(payload_sof),
+        .payload_eof(payload_eof)
     );
 initial begin
     rst_n = 0;
@@ -40,8 +52,13 @@ initial begin
     test_back_to_back();
     test_midframe_reset();
     test_header_timing();
+    test_payload_normal();
+    test_payload_gap();
+    test_payload_single();
+    test_payload_max();
+    test_payload_reset();
 
-    $display("PASS: All Ethernet parser regression tests completed.");
+    $display("PASS: All Ethernet parser header and payload regression tests completed.");
     $finish;
 end
 always begin
@@ -51,6 +68,57 @@ end
 always @(negedge clk) begin 
     if(rst_n && header_valid) begin
         header_valid_count++;
+    end
+end
+
+// Reference model: count valid input bytes, independent of the DUT FSM.
+// Sample inputs on the rising edge and check registered outputs after NBA.
+always @(posedge clk) begin
+    expected_valid = 1'b0;
+    expected_sof = 1'b0;
+    expected_eof = 1'b0;
+    expected_data = data_in;
+
+    if(!rst_n) begin
+        input_byte_count = 0;
+        in_frame = 1'b0;
+    end
+    else if(data_valid) begin
+        if(!in_frame && start_of_frame) begin
+            in_frame = !end_of_frame;
+            input_byte_count = end_of_frame ? 0 : 1;
+        end
+        else if(in_frame) begin
+            if(input_byte_count >= 14) begin
+                expected_valid = 1'b1;
+                expected_sof = (input_byte_count == 14);
+                expected_eof = end_of_frame;
+            end
+            if(end_of_frame) begin
+                in_frame = 1'b0;
+                input_byte_count = 0;
+            end
+            else begin
+                input_byte_count++;
+            end
+        end
+    end
+
+    #1;
+    assert(payload_valid === expected_valid)
+    else $fatal(1, "Payload valid mismatch at %0t: expected %b got %b",
+                $time, expected_valid, payload_valid);
+    assert(payload_sof === expected_sof)
+    else $fatal(1, "Payload SOF mismatch at %0t: expected %b got %b",
+                $time, expected_sof, payload_sof);
+    assert(payload_eof === expected_eof)
+    else $fatal(1, "Payload EOF mismatch at %0t: expected %b got %b",
+                $time, expected_eof, payload_eof);
+
+    if(expected_valid) begin
+        assert(payload_data === expected_data)
+        else $fatal(1, "Payload data mismatch at %0t: expected %h got %h",
+                    $time, expected_data, payload_data);
     end
 end
 
@@ -304,6 +372,9 @@ task automatic test_midframe_reset
     assert (test.byte_counter === 4'd0)
     else $fatal(1, "Byte counter did not reset");
 
+    assert (payload_data === 8'd0 && test.first_payload_byte === 1'b0)
+    else $fatal(1, "Payload registers did not reset");
+
     assert (header_valid_count === count)
     else $fatal(1, "Incomplete header incorrectly accepted");
 
@@ -389,6 +460,123 @@ task automatic test_header_timing
 
     $display("PASS: Exact header-valid timing test");
 endtask
+
+task automatic send_header
+    ();
+    send_byte(8'hAA, 1'b1, 1'b0);
+    send_byte(8'hBB, 1'b0, 1'b0);
+    send_byte(8'hCC, 1'b0, 1'b0);
+    send_byte(8'hDD, 1'b0, 1'b0);
+    send_byte(8'hEE, 1'b0, 1'b0);
+    send_byte(8'hFF, 1'b0, 1'b0);
+    send_byte(8'h11, 1'b0, 1'b0);
+    send_byte(8'h22, 1'b0, 1'b0);
+    send_byte(8'h33, 1'b0, 1'b0);
+    send_byte(8'h44, 1'b0, 1'b0);
+    send_byte(8'h55, 1'b0, 1'b0);
+    send_byte(8'h66, 1'b0, 1'b0);
+    send_byte(8'h08, 1'b0, 1'b0);
+    send_byte(8'h00, 1'b0, 1'b0);
+endtask
+
+task automatic test_payload_normal
+    ();
+    send_header();
+
+    // 46 distinct payload bytes: check data order, SOF and EOF.
+    for(integer i = 0; i < 46; i++) begin
+        send_byte(8'h80 + 8'(i), 1'b0, (i == 45));
+    end
+    send_idle(1);
+    @(posedge clk);
+    #2;
+    $display("PASS: Normal payload streaming");
+endtask
+
+task automatic test_payload_gap
+    ();
+    send_header();
+
+    // Gap before the first byte must not clear the pending SOF.
+    send_idle(3);
+    send_byte(8'hA1, 1'b0, 1'b0);
+
+    // Gaps within the payload must not generate additional control pulses.
+    send_idle(2);
+    send_byte(8'hB2, 1'b0, 1'b0);
+    send_idle(1);
+    send_byte(8'hC3, 1'b0, 1'b0);
+    send_idle(3);
+    send_byte(8'hD4, 1'b0, 1'b1);
+
+    send_idle(2);
+    @(posedge clk);
+    #2;
+    $display("PASS: Payload gaps before and during reception");
+endtask
+
+task automatic test_payload_single
+    ();
+    send_header();
+
+    // Synthetic edge case: SOF and EOF must both be high.
+    send_byte(8'hAB, 1'b0, 1'b1);
+    send_idle(1);
+    @(posedge clk);
+    #2;
+    $display("PASS: Single-byte payload");
+endtask
+
+task automatic test_payload_max
+    ();
+    send_header();
+
+    // Send 1500 bytes without gaps, including repeated 8-bit wraparound.
+    for(integer i = 0; i < 1500; i++) begin
+        send_byte(8'(i), 1'b0, (i == 1499));
+    end
+
+    // Immediately follow with a distinct frame (no idle stream cycle).
+    send_header();
+    send_byte(8'hFE, 1'b0, 1'b1);
+    send_idle(1);
+    @(posedge clk);
+    #2;
+    $display("PASS: Maximum payload and back-to-back streaming");
+endtask
+
+task automatic test_payload_reset
+    ();
+    send_header();
+    send_byte(8'hA1, 1'b0, 1'b0);
+    send_byte(8'hB2, 1'b0, 1'b0);
+
+    @(posedge clk);
+    #2;
+    rst_n = 1'b0;
+    #1;
+
+    assert(payload_data === 8'd0)
+    else $fatal(1, "Payload data did not reset");
+    assert({payload_valid, payload_sof, payload_eof} === 3'b000)
+    else $fatal(1, "Payload control signals did not reset");
+    assert(test.first_payload_byte === 1'b0)
+    else $fatal(1, "First payload byte flag did not reset");
+
+    send_idle(2);
+    #1;
+    rst_n = 1'b1;
+
+    // Start a new frame after reset.
+    send_header();
+    send_byte(8'hC3, 1'b0, 1'b0);
+    send_byte(8'hD4, 1'b0, 1'b1);
+    send_idle(1);
+    @(posedge clk);
+    #2;
+    $display("PASS: Reset during payload and recovery");
+endtask
+
 initial begin
     $dumpfile("sim/ethernet_parser.vcd");
     $dumpvars(0, ethernet_parser_tb);

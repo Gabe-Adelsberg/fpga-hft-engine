@@ -8,6 +8,7 @@
 //assuming Ethernet MAC removes preamble, SFD, and FCS. 
 module ethernet_parser
 (
+    //first 14 bytes
     input logic clk,
     input logic rst_n,
     input logic [7:0] data_in,
@@ -17,10 +18,17 @@ module ethernet_parser
     output logic [47:0] dst_mac,
     output logic [47:0] src_mac,
     output logic [15:0] ether_type,
-    output logic header_valid
+    output logic header_valid,
+
+    //payload
+    output logic [7:0] payload_data,
+    output logic payload_valid,
+    output logic payload_sof,
+    output logic payload_eof
 );
 
 logic [3:0] byte_counter;
+logic first_payload_byte;
 
 typedef enum logic [2:0] { 
     IDLE,
@@ -52,11 +60,17 @@ end
 
 //output register
 always_ff @(posedge clk, negedge rst_n)begin
+    payload_valid <= 1'b0;
+    payload_sof <= 1'b0;
+    payload_eof <= 1'b0;
+
     if(!rst_n)begin
         dst_mac <= 48'd0;
         src_mac <= 48'd0;
         ether_type <= 16'd0;
         header_valid <= 1'd0;
+        first_payload_byte <= 1'b0;
+        payload_data <= 8'd0;
     end
     else begin
         if(curr_state == TYPE && byte_counter == 4'd13 && data_valid && !end_of_frame) begin
@@ -64,18 +78,26 @@ always_ff @(posedge clk, negedge rst_n)begin
         end else begin
             header_valid <= 1'd0;
         end
-        if (data_valid && !end_of_frame)begin
+        if (data_valid)begin
             case(curr_state)
-             IDLE: begin
+             IDLE: begin if(!end_of_frame) begin
                 if (start_of_frame) begin
                 dst_mac <= {40'd0, data_in};
                 src_mac <= 48'd0;
                 ether_type <= 16'd0;
                 end
+                end
             end
-            DST: dst_mac <= {dst_mac[39:0], data_in};
-            SRC: src_mac <= {src_mac[39:0], data_in};
-            TYPE: ether_type <= {ether_type[7:0], data_in};
+            DST: begin if(!end_of_frame) begin dst_mac <= {dst_mac[39:0], data_in}; end end
+            SRC: begin if(!end_of_frame) begin src_mac <= {src_mac[39:0], data_in}; end end
+            TYPE: begin if(!end_of_frame) begin
+                ether_type <= {ether_type[7:0], data_in};
+                if(next_state == PAYLOAD) begin
+                    first_payload_byte <= 1'b1;
+                end
+            end
+            end
+            PAYLOAD: load_payload();
             default:;
             endcase
         end
@@ -100,7 +122,7 @@ always_comb begin
         case (curr_state)
 
             IDLE: begin
-                if (start_of_frame)
+                if (start_of_frame && !end_of_frame)
                     next_state = DST;
             end
 
@@ -136,6 +158,15 @@ always_comb begin
     end
 end
 
+
+task automatic load_payload();
+    payload_sof <= first_payload_byte;
+    payload_eof <= end_of_frame;
+    payload_data <= data_in;
+    payload_valid <= 1'b1;
+    first_payload_byte <= 1'b0;
+
+endtask
 endmodule
 
 
