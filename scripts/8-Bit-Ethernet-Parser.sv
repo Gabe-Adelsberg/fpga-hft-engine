@@ -22,4 +22,91 @@ module ethernet_parser
 
 logic [3:0] byte_counter;
 
+typedef enum logic [2:0] { 
+    IDLE,
+    DST,
+    SRC,
+    TYPE,
+    PAYLOAD
+} state_t;
+state_t curr_state, next_state;
+
+//byte_counter
+always_ff @(posedge clk or negedge rst_n)begin
+    if(!rst_n) begin
+        byte_counter <= 4'd0;
+    end else if (data_valid) begin
+        if(!end_of_frame) begin
+            case (curr_state)
+                IDLE: byte_counter <= start_of_frame ? 4'd1 : byte_counter;
+                DST, SRC, TYPE: byte_counter <= byte_counter + 4'd1;
+                PAYLOAD :;
+                default: byte_counter <= 4'd0;
+            endcase
+        end
+        else begin
+            byte_counter <= 4'd0;
+        end
+    end
+end
+
+//output register
+always_ff @(posedge clk, negedge rst_n)begin
+    if(!rst_n)begin
+        dst_mac <= 48'd0;
+        src_mac <= 48'd0;
+        ether_type <= 16'd0;
+        header_valid <= 1'd0;
+    end
+    else begin
+        if(curr_state == TYPE && byte_counter == 4'd13 && data_valid && !end_of_frame) begin
+            header_valid <= 1'd1;
+        end else begin
+            header_valid <= 1'd0;
+        end
+        if (data_valid && !end_of_frame)begin
+            case(curr_state)
+             IDLE: begin
+                if (start_of_frame) begin
+                dst_mac <= {40'd0, data_in};
+                src_mac <= 48'd0;
+                ether_type <= 16'd0;
+                end
+            end
+            DST: dst_mac <= {dst_mac[39:0], data_in};
+            SRC: src_mac <= {src_mac[39:0], data_in};
+            TYPE: ether_type <= {ether_type[7:0], data_in};
+            default:;
+            endcase
+        end
+    end
+end
+
+
+//state register
+always_ff @(posedge clk or negedge rst_n)begin
+    if(!rst_n) begin
+        curr_state <= IDLE;
+    end else begin
+        curr_state <= next_state;
+    end
+end
+
+//state control path
+always_comb begin
+    if(data_valid) begin
+    case(curr_state)
+    IDLE: next_state = start_of_frame ? DST : curr_state;
+    DST: next_state = end_of_frame ? IDLE : ((byte_counter == 4'd5) ? SRC : curr_state);
+    SRC: next_state = end_of_frame ? IDLE : ((byte_counter == 4'd11) ? TYPE : curr_state);
+    TYPE: next_state = end_of_frame ? IDLE : ((byte_counter == 4'd13) ? PAYLOAD : curr_state);
+    PAYLOAD: next_state = end_of_frame ? IDLE : curr_state;
+    default: next_state = IDLE;
+    endcase
+    end
+    else begin
+        next_state = curr_state;
+    end
+end
+
 endmodule
